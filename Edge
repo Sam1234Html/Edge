@@ -1,0 +1,128 @@
+# edge_ai_prototype.py
+#
+# Objective: Demonstrate the full Edge AI workflow: model training, 
+# optimization, and conversion to TensorFlow Lite for low-resource deployment.
+# This simulates using a small Kaggle dataset and converting the resulting 
+# model for an IoT device (e.g., Raspberry Pi or microcontroller).
+
+import tensorflow as tf
+from tensorflow import keras
+import numpy as np
+import os
+
+# --- 1. SIMULATE KAGGLE DATASET ACQUISITION (Using MNIST for simplicity) ---
+print("1. Loading and preparing simulated Kaggle dataset (MNIST)...")
+
+# Load a simple dataset suitable for a small model
+(train_images, train_labels), (test_images, test_labels) = keras.datasets.mnist.load_data()
+
+# Normalize and reshape the data for CNN input
+train_images = train_images.astype('float32') / 255.0
+test_images = test_images.astype('float32') / 255.0
+
+# Add a channels dimension (required for CNN, grayscale is 1 channel)
+train_images = np.expand_dims(train_images, -1)
+test_images = np.expand_dims(test_images, -1)
+
+# Keep a smaller subset for faster training, mimicking a resource-constrained 
+# Kaggle project focusing on a specific niche dataset.
+train_images_small = train_images[:5000]
+train_labels_small = train_labels[:5000]
+test_images_small = test_images[:1000]
+test_labels_small = test_labels[:1000]
+
+print(f"Dataset subset size: {len(train_images_small)} training samples.")
+
+# --- 2. TRAIN A CLASSICAL AI MODEL ---
+print("\n2. Training a small CNN for classification...")
+
+# Define a small CNN model architecture suitable for resource-constrained applications
+def create_model():
+    model = keras.Sequential([
+        keras.layers.InputLayer(input_shape=(28, 28, 1)),
+        keras.layers.Conv2D(8, (3, 3), activation='relu'), # Use fewer filters for edge efficiency
+        keras.layers.MaxPooling2D((2, 2)),
+        keras.layers.Flatten(),
+        keras.layers.Dense(10, activation='softmax')
+    ])
+    model.compile(optimizer='adam',
+                  loss='sparse_categorical_crossentropy',
+                  metrics=['accuracy'])
+    return model
+
+model = create_model()
+model.summary()
+
+# Train the model briefly (fewer epochs for prototype speed)
+model.fit(train_images_small, train_labels_small, epochs=5, verbose=0)
+
+# Evaluate the model's accuracy before conversion
+_, baseline_accuracy = model.evaluate(test_images_small, test_labels_small, verbose=0)
+print(f"Baseline Model Accuracy: {baseline_accuracy:.4f}")
+
+# --- 3. OPTIMIZE FOR EDGE DEPLOYMENT (TENSORFLOW LITE CONVERSION) ---
+print("\n3. Optimizing and converting model to TFLite...")
+
+# Instantiate the TFLite Converter
+converter = tf.lite.TFLiteConverter.from_keras_model(model)
+
+# --- Edge Optimization Strategy: Post-Training Quantization (PTQ) ---
+# Quantization reduces the precision of the weights from floating-point (32-bit) 
+# to integers (8-bit), drastically reducing model size and speeding up inference 
+# on Edge CPUs without dedicated floating-point units.
+
+# 3a. Default (Float) TFLite Model (Baseline size comparison)
+tflite_model = converter.convert()
+model_size_float = len(tflite_model) / 1024.0 / 1024.0
+print(f"Float TFLite Model Size: {model_size_float:.3f} MB")
+
+# 3b. Quantized TFLite Model (Actual Edge deployment target)
+converter.optimizations = [tf.lite.Optimize.DEFAULT]
+# This optimization enables weight quantization
+tflite_quant_model = converter.convert()
+model_size_quant = len(tflite_quant_model) / 1024.0 / 1024.0
+print(f"Quantized TFLite Model Size: {model_size_quant:.3f} MB (Target for Edge Device)")
+print(f"Size Reduction achieved: {((model_size_float - model_size_quant) / model_size_float) * 100:.1f}%")
+
+# Save the TFLite model for GitHub submission/deployment
+tflite_model_path = 'edge_ai_model.tflite'
+with open(tflite_model_path, 'wb') as f:
+    f.write(tflite_quant_model)
+
+print(f"\nSuccessfully saved optimized model to: {tflite_model_path}")
+
+# --- 4. VERIFYING THE QUANTIZED MODEL ON A SIMULATED EDGE DEVICE ---
+print("\n4. Verifying accuracy on a simulated TFLite interpreter...")
+
+# Load the TFLite model and allocate tensors
+interpreter = tf.lite.Interpreter(model_content=tflite_quant_model)
+interpreter.allocate_tensors()
+
+# Get input and output details
+input_details = interpreter.get_input_details()[0]
+output_details = interpreter.get_output_details()[0]
+
+# Prepare to run inference on a single test image
+sample_image = test_images_small[0]
+true_label = test_labels_small[0]
+
+# TFLite expects input to match its required data type (often float32 even after 
+# quantization, but internal weights are INT8).
+input_data = np.expand_dims(sample_image, axis=0).astype(input_details['dtype'])
+
+# Invoke the interpreter
+interpreter.set_tensor(input_details['index'], input_data)
+interpreter.invoke()
+
+# Get the prediction results
+tflite_output = interpreter.get_tensor(output_details['index'])
+predicted_label = np.argmax(tflite_output[0])
+
+print(f"\n--- Simulation Result on Edge Device ---")
+print(f"Input Shape: {input_data.shape}")
+print(f"True Label: {true_label}")
+print(f"Predicted Label: {predicted_label}")
+print("---------------------------------------")
+
+# The small size and quantization make this model ideal for Edge AI deployment.
+# END OF SCRIPT
